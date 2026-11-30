@@ -1,0 +1,78 @@
+name: auto
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: auto
+  cancel-in-progress: false
+
+jobs:
+  batch:
+    if: vars.AUTO_TRAIN == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: runs/auto
+      BATCH: ${{ vars.AUTO_BATCH_ITERS || '10' }}
+      START: ${{ vars.PAUSE_START_UTC || '0' }}
+      HOURS: ${{ vars.PAUSE_HOURS || '6' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Keep watchdog on
+        run: gh workflow enable watchdog.yml --repo "$GITHUB_REPOSITORY"
+
+      - name: Budget
+        id: budget
+        run: echo "minutes=$(python ci/auto.py budget 300 "$START" "$HOURS")" >> "$GITHUB_OUTPUT"
+
+      - name: Restore
+        if: steps.budget.outputs.minutes != '0'
+        run: |
+          count=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq length)
+          if [ "$count" != "0" ]; then
+            gh release download --repo "$GITHUB_REPOSITORY" --pattern state.tar.gz --dir restore
+            python ci/auto.py unpack restore/state.tar.gz "$RUN"
+            mkdir -p prev && cp "$RUN/checkpoints/latest.json" prev/latest.json
+          fi
+
+      - name: Train
+        if: steps.budget.outputs.minutes != '0'
+        env:
+          MINUTES: ${{ steps.budget.outputs.minutes }}
+        run: |
+          iters=$(python ci/auto.py next-iters "$RUN" "$BATCH")
+          python train.py "$RUN" --iters "$iters" --score-weight 0.25 --eval-every 0 --max-minutes "$MINUTES"
+
+      - name: Measure
+        id: measure
+        if: steps.budget.outputs.minutes != '0'
+        run: |
+          python ci/auto.py measure "$RUN" prev/latest.json
+          echo "stop=$(python ci/auto.py should-stop "$RUN" 3)" >> "$GITHUB_OUTPUT"
+
+      - name: Release
+        if: steps.budget.outputs.minutes != '0'
+        run: |
+          tag=$(python ci/auto.py package "$RUN" dist)
+          gh release create "$tag" dist/net.json dist/state.tar.gz \
+            --repo "$GITHUB_REPOSITORY" --title "$tag" --notes "" --target "$GITHUB_SHA"
+
+      - name: Stop
+        if: steps.measure.outputs.stop == 'true'
+        run: |
+          gh workflow disable watchdog.yml --repo "$GITHUB_REPOSITORY"
+          gh workflow disable auto.yml --repo "$GITHUB_REPOSITORY"
+
+      - name: Next
+        if: steps.budget.outputs.minutes != '0' && steps.measure.outputs.stop != 'true'
+        run: gh workflow run auto.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
