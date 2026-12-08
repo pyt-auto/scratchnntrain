@@ -36,7 +36,7 @@ def unpack(archive: str, run_dir: str) -> None:
             t.extractall(run_dir)
 
 def measure(run_dir: str, prev_path: str, games: int=10, sims: int=64) -> dict:
-    from rules.board import Position, point_to_gtp
+    from rules.board import BLACK, WHITE, Position, point_to_gtp
     from zero.model import PolicyValueNet
     from zero.players import net_player, play_game
     with open(os.path.join(run_dir, 'config.json')) as f:
@@ -48,34 +48,38 @@ def measure(run_dir: str, prev_path: str, games: int=10, sims: int=64) -> dict:
     pos = Position(n, komi)
     for p in moves:
         pos = pos.play(p)
-    h2h = None
+    h2h = white_wins = None
+    played = 0
     if os.path.exists(prev_path):
         old = PolicyValueNet.load(prev_path)
-        wins = 0
+        wins = white = 0
         for g in range(games):
             a = net_player(net, sims, seed=g, score_weight=w)
             b = net_player(old, sims, seed=g, score_weight=w)
             a_black = g % 2 == 0
             winner, _ = play_game(a if a_black else b, b if a_black else a, n, komi)
-            wins += (winner == 1) == a_black
-        h2h = wins / games
-    entry = {'iter': _finished_iters(run_dir), 'black_margin': pos.score(), 'first_move': point_to_gtp(moves[0], n) if moves else 'pass', 'h2h': h2h}
+            wins += (winner == BLACK) == a_black
+            white += winner == WHITE
+        h2h, white_wins, played = (wins / games, white, games)
+    entry = {'iter': _finished_iters(run_dir), 'black_margin': pos.score(), 'first_move': point_to_gtp(moves[0], n) if moves else 'pass', 'h2h': h2h, 'white_wins': white_wins, 'games': played}
     with open(os.path.join(run_dir, 'convergence.jsonl'), 'a') as f:
         f.write(json.dumps(entry) + '\n')
     return entry
 
-def should_stop(run_dir: str, k: int=3) -> bool:
+def should_stop(run_dir: str, k: int=5, max_iters: int=0) -> str:
     path = os.path.join(run_dir, 'convergence.jsonl')
     if not os.path.exists(path):
-        return False
-    with open(os.path.join(run_dir, 'config.json')) as f:
-        cfg = json.load(f)
-    n, komi = (cfg['size'], cfg['komi'])
-    whole_board = n * n - komi
-    centre = 'ABCDEFGHJKLMNOPQRST'[n // 2] + str(n - n // 2) if n % 2 else None
+        return ''
     with open(path) as f:
-        entries = [json.loads(x) for x in f if x.strip()][-k:]
-    return len(entries) == k and all((e['black_margin'] >= whole_board and (centre is None or e['first_move'] == centre) and (e['h2h'] is not None) and (0.4 <= e['h2h'] <= 0.6) for e in entries))
+        entries = [json.loads(x) for x in f if x.strip()]
+    last = entries[-k:]
+    same_game = len({(e['black_margin'], e['first_move']) for e in last}) == 1
+    colour_decides = all((e.get('games', 0) > 0 and e.get('white_wins') in (0, e['games']) for e in last))
+    if len(last) == k and same_game and colour_decides:
+        return 'converged'
+    if max_iters and entries and (entries[-1]['iter'] >= max_iters):
+        return 'iteration cap'
+    return ''
 MARGIN = 25
 MINIMUM = 20
 
@@ -97,7 +101,10 @@ def main(argv: list) -> None:
     elif cmd == 'measure':
         print(json.dumps(measure(argv[1], argv[2])))
     elif cmd == 'should-stop':
-        print('true' if should_stop(argv[1], int(argv[2])) else 'false')
+        reason = should_stop(argv[1], int(argv[2]), int(argv[3]) if len(argv) > 3 else 0)
+        if reason:
+            print(f'stopping: {reason}', file=sys.stderr)
+        print('true' if reason else 'false')
     elif cmd == 'next-iters':
         print(next_iters(argv[1], int(argv[2])))
     elif cmd == 'unpack':

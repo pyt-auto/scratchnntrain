@@ -20,6 +20,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RUN: runs/auto
       BATCH: ${{ vars.AUTO_BATCH_ITERS || '10' }}
+      MAX_ITERS: ${{ vars.AUTO_MAX_ITERS || '1000' }}
       START: ${{ vars.PAUSE_START_UTC || '0' }}
       HOURS: ${{ vars.PAUSE_HOURS || '6' }}
     steps:
@@ -58,7 +59,7 @@ jobs:
         if: steps.budget.outputs.minutes != '0'
         run: |
           python ci/auto.py measure "$RUN" prev/latest.json
-          echo "stop=$(python ci/auto.py should-stop "$RUN" 3)" >> "$GITHUB_OUTPUT"
+          echo "stop=$(python ci/auto.py should-stop "$RUN" 5 "$MAX_ITERS")" >> "$GITHUB_OUTPUT"
 
       - name: Release
         if: steps.budget.outputs.minutes != '0'
