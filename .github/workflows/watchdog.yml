@@ -18,11 +18,12 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       START: ${{ vars.PAUSE_START_UTC || '0' }}
       HOURS: ${{ vars.PAUSE_HOURS || '6' }}
+      WRAPUP: ${{ vars.AUTO_WRAPUP_MINUTES || '25' }}
     steps:
       - uses: actions/checkout@v5
       - name: Restart the chain if it stopped
         run: |
-          minutes=$(python3 ci/auto.py budget 300 "$START" "$HOURS")
+          minutes=$(python3 ci/auto.py budget 300 "$START" "$HOURS" "$WRAPUP")
           active=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow auto.yml --limit 20 \
             --json status --jq '[.[] | select(.status != "completed")] | length')
           echo "minutes=$minutes active=$active"

@@ -19,8 +19,11 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       RUN: runs/auto
+      NAME: ${{ vars.AUTO_RUN || '' }}
+      TRAIN_ARGS: ${{ vars.AUTO_TRAIN_ARGS || '' }}
       BATCH: ${{ vars.AUTO_BATCH_ITERS || '10' }}
       MAX_ITERS: ${{ vars.AUTO_MAX_ITERS || '1000' }}
+      WRAPUP: ${{ vars.AUTO_WRAPUP_MINUTES || '25' }}
       START: ${{ vars.PAUSE_START_UTC || '0' }}
       HOURS: ${{ vars.PAUSE_HOURS || '6' }}
     steps:
@@ -34,14 +37,17 @@ jobs:
 
       - name: Budget
         id: budget
-        run: echo "minutes=$(python ci/auto.py budget 300 "$START" "$HOURS")" >> "$GITHUB_OUTPUT"
+        run: echo "minutes=$(python ci/auto.py budget 300 "$START" "$HOURS" "$WRAPUP")" >> "$GITHUB_OUTPUT"
 
       - name: Restore
         if: steps.budget.outputs.minutes != '0'
         run: |
-          count=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq length)
-          if [ "$count" != "0" ]; then
-            gh release download --repo "$GITHUB_REPOSITORY" --pattern state.tar.gz --dir restore
+          set -o pipefail
+          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName' \
+                | python ci/auto.py latest-tag "$NAME")
+          echo "resuming from: ${tag:-nothing (fresh start)}"
+          if [ -n "$tag" ]; then
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern state.tar.gz --dir restore
             python ci/auto.py unpack restore/state.tar.gz "$RUN"
             mkdir -p prev && cp "$RUN/checkpoints/latest.json" prev/latest.json
           fi
@@ -52,7 +58,7 @@ jobs:
           MINUTES: ${{ steps.budget.outputs.minutes }}
         run: |
           iters=$(python ci/auto.py next-iters "$RUN" "$BATCH")
-          python train.py "$RUN" --iters "$iters" --score-weight 0.25 --eval-every 0 --max-minutes "$MINUTES"
+          python train.py "$RUN" --iters "$iters" --score-weight 0.25 --eval-every 0 --max-minutes "$MINUTES" $TRAIN_ARGS
 
       - name: Measure
         id: measure
@@ -64,7 +70,7 @@ jobs:
       - name: Release
         if: steps.budget.outputs.minutes != '0'
         run: |
-          tag=$(python ci/auto.py package "$RUN" dist)
+          tag=$(python ci/auto.py package "$RUN" dist "$NAME")
           gh release create "$tag" dist/net.json dist/state.tar.gz \
             --repo "$GITHUB_REPOSITORY" --title "$tag" --notes "" --target "$GITHUB_SHA"
 

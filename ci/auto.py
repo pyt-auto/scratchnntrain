@@ -9,10 +9,23 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 from zero.train import _finished_iters
 
+def tag_prefix(name: str) -> str:
+    return f'{name}-iter-' if name else 'iter-'
+
+def latest_tag(tags, name: str) -> str:
+    prefix = tag_prefix(name)
+    found = {}
+    for tag in tags:
+        tag = tag.strip()
+        rest = tag[len(prefix):]
+        if tag.startswith(prefix) and rest.isascii() and rest.isdigit():
+            found[int(rest)] = tag
+    return found[max(found)] if found else ''
+
 def next_iters(run_dir: str, batch: int) -> int:
     return max(0, _finished_iters(run_dir)) + batch
 
-def package(run_dir: str, out_dir: str) -> str:
+def package(run_dir: str, out_dir: str, name: str='') -> str:
     last = _finished_iters(run_dir)
     with open(os.path.join(run_dir, 'config.json')) as f:
         window = json.load(f)['window']
@@ -25,7 +38,7 @@ def package(run_dir: str, out_dir: str) -> str:
             if os.path.exists(path):
                 t.add(path, arcname=m)
     shutil.copyfile(os.path.join(run_dir, 'checkpoints', 'latest.json'), os.path.join(out_dir, 'net.json'))
-    return f'iter-{last:04d}'
+    return f'{tag_prefix(name)}{last:04d}'
 
 def unpack(archive: str, run_dir: str) -> None:
     os.makedirs(run_dir, exist_ok=True)
@@ -82,22 +95,27 @@ def should_stop(run_dir: str, k: int=5, max_iters: int=0) -> str:
     return ''
 MARGIN = 25
 MINIMUM = 20
+JOB_MINUTES = 345
 
-def budget(now, cap: float, start_hour: int, hours: float) -> int:
+def budget(now, cap: float, start_hour: int, hours: float, wrapup: float=MARGIN) -> int:
+    cap = min(cap, JOB_MINUTES - wrapup)
     if hours <= 0:
-        return int(cap)
+        return int(cap) if cap >= MINIMUM else 0
     since = (now.hour - start_hour) % 24 * 60 + now.minute + now.second / 60
     if since < hours * 60:
         return 0
     until = 24 * 60 - since
-    left = min(cap, until - MARGIN)
+    left = min(cap, until - wrapup)
     return int(left) if left >= MINIMUM else 0
 
 def main(argv: list) -> None:
     cmd = argv[0]
     if cmd == 'budget':
         from datetime import datetime, timezone
-        print(budget(datetime.now(timezone.utc), float(argv[1]), int(argv[2]), float(argv[3])))
+        wrapup = float(argv[4]) if len(argv) > 4 else MARGIN
+        print(budget(datetime.now(timezone.utc), float(argv[1]), int(argv[2]), float(argv[3]), wrapup))
+    elif cmd == 'latest-tag':
+        print(latest_tag(sys.stdin, argv[1] if len(argv) > 1 else ''))
     elif cmd == 'measure':
         print(json.dumps(measure(argv[1], argv[2])))
     elif cmd == 'should-stop':
@@ -110,7 +128,7 @@ def main(argv: list) -> None:
     elif cmd == 'unpack':
         unpack(argv[1], argv[2])
     elif cmd == 'package':
-        print(package(argv[1], argv[2]))
+        print(package(argv[1], argv[2], argv[3] if len(argv) > 3 else ''))
     else:
         raise SystemExit(f'unknown command {cmd!r}')
 if __name__ == '__main__':
