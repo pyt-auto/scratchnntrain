@@ -74,10 +74,16 @@ def measure(run_dir: str, prev_path: str, games: int=10, sims: int=64) -> dict:
             wins += (winner == BLACK) == a_black
             white += winner == WHITE
         h2h, white_wins, played = (wins / games, white, games)
-    entry = {'iter': _finished_iters(run_dir), 'black_margin': pos.score(), 'first_move': point_to_gtp(moves[0], n) if moves else 'pass', 'h2h': h2h, 'white_wins': white_wins, 'games': played}
+    entry = {'iter': _finished_iters(run_dir), 'black_margin': pos.score(), 'first_move': point_to_gtp(moves[0], n) if moves else 'pass', 'h2h': h2h, 'white_wins': white_wins, 'games': played, 'loser_passes': round(loser_pass_share(moves, pos.winner()), 3)}
     with open(os.path.join(run_dir, 'convergence.jsonl'), 'a') as f:
         f.write(json.dumps(entry) + '\n')
     return entry
+GIVES_UP = 0.5
+
+def loser_pass_share(moves: list, winner: int) -> float:
+    from rules.board import BLACK, Position
+    mine = moves[1::2] if winner == BLACK else moves[0::2]
+    return sum((m == Position.PASS for m in mine)) / len(mine) if mine else 0.0
 
 def should_stop(run_dir: str, k: int=5, max_iters: int=0) -> str:
     path = os.path.join(run_dir, 'convergence.jsonl')
@@ -88,7 +94,8 @@ def should_stop(run_dir: str, k: int=5, max_iters: int=0) -> str:
     last = entries[-k:]
     same_game = len({(e['black_margin'], e['first_move']) for e in last}) == 1
     colour_decides = all((e.get('games', 0) > 0 and e.get('white_wins') in (0, e['games']) for e in last))
-    if len(last) == k and same_game and colour_decides:
+    nobody_gave_up = all((e.get('loser_passes', 1.0) <= GIVES_UP for e in last))
+    if len(last) == k and same_game and colour_decides and nobody_gave_up:
         return 'converged'
     if max_iters and entries and (entries[-1]['iter'] >= max_iters):
         return 'iteration cap'
